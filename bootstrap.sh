@@ -82,6 +82,8 @@ CURRENT_HOSTNAME=""
 PID1_COMM=""
 DOCKER_DESKTOP_ACTIVE=0
 TARGET_HOSTNAME=""
+HAS_IPV6=0
+DOCKER_CODENAME=""
 
 # Live-resolved upstream versions
 VER_OPENCODE="latest"
@@ -324,9 +326,12 @@ run_sudo() {
 }
 
 run_apt() {
-  local -a extra_opts=()
+  local -a extra_opts=(-o Acquire::Retries=3)
+  if [[ "$HAS_IPV6" -eq 0 ]]; then
+    extra_opts+=(-o Acquire::ForceIPv4=true)
+  fi
   if [[ "${1:-}" == "install" || "${1:-}" == "upgrade" || "${1:-}" == "dist-upgrade" ]]; then
-    extra_opts=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+    extra_opts+=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
   fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf "  %s[dry-run]%s apt-get %s\n" "$C_DIM" "$C_RESET" "$*"
@@ -336,6 +341,14 @@ run_apt() {
     DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none apt-get "${extra_opts[@]}" "$@"
   else
     sudo DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none apt-get "${extra_opts[@]}" "$@"
+  fi
+}
+
+apt_upstream_family() {
+  if [[ "$DISTRO_ID" == "ubuntu" ]] || [[ "$DISTRO_ID" != "debian" && "$DISTRO_ID_LIKE" == *ubuntu* ]]; then
+    printf "ubuntu"
+  else
+    printf "debian"
   fi
 }
 
@@ -532,6 +545,16 @@ resolve_live_versions() {
     die "No internet connectivity (or HTTPS blocked). Refusing to proceed without live upstream checks."
   fi
 
+  HAS_IPV6=0
+  if command -v curl >/dev/null 2>&1 && ip -6 route show default 2>/dev/null | grep -q .; then
+    if curl -6 -fsSIL --connect-timeout 3 --max-time 4 https://api.github.com >/dev/null 2>&1; then
+      HAS_IPV6=1
+    fi
+  fi
+  if [[ "$HAS_IPV6" -eq 0 ]]; then
+    log_info "No working IPv6 route detected; forcing IPv4 + retries for apt-get."
+  fi
+
   local res_dir
   res_dir="$(mktemp -d)"
 
@@ -562,8 +585,17 @@ resolve_live_versions() {
   fi
   [[ "$OPT_IOT_ESP_IDF" -eq 1 ]]     && ( github_latest_tag "espressif/esp-idf" >"$res_dir/esp_idf" || true ) &
 
-  local ts_dist="ubuntu" docker_dist="ubuntu"
-  [[ "$DISTRO_ID" == "debian" ]] && { ts_dist="debian"; docker_dist="debian"; }
+  local ts_dist docker_dist
+  ts_dist="$(apt_upstream_family)"
+  docker_dist="$ts_dist"
+  DOCKER_CODENAME="$DISTRO_CODENAME"
+  if [[ "$DISTRO_ID" == "kali" ]]; then
+    if http_head_ok "https://download.docker.com/linux/debian/dists/trixie/Release"; then
+      DOCKER_CODENAME="trixie"
+    else
+      DOCKER_CODENAME="bookworm"
+    fi
+  fi
 
   if [[ "$OPT_NET_TAILSCALE" -eq 1 ]]; then
     { github_latest_tag "tailscale/tailscale" >"$res_dir/tailscale" || true; } &
@@ -577,7 +609,7 @@ resolve_live_versions() {
   fi
   if [[ "$OPT_DOCKER" -eq 1 ]]; then
     {
-      if [[ -n "$DISTRO_CODENAME" ]] && http_head_ok "https://download.docker.com/linux/${docker_dist}/dists/${DISTRO_CODENAME}/Release"; then
+      if [[ -n "$DOCKER_CODENAME" ]] && http_head_ok "https://download.docker.com/linux/${docker_dist}/dists/${DOCKER_CODENAME}/Release"; then
         echo "1" >"$res_dir/docker_ok"
       else
         echo "0" >"$res_dir/docker_ok"
@@ -1588,11 +1620,12 @@ install_docker_engine() {
   [[ "$OPT_DOCKER" -eq 1 ]] || return 0
   log_step "Installing native Docker Engine (download.docker.com)"
 
-  local docker_dist="ubuntu"
-  [[ "$DISTRO_ID" == "debian" ]] && docker_dist="debian"
+  local docker_dist docker_codename
+  docker_dist="$(apt_upstream_family)"
+  docker_codename="${DOCKER_CODENAME:-$DISTRO_CODENAME}"
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log_info "[dry-run] Would add Docker apt repo (${docker_dist}/${DISTRO_CODENAME}) and install docker-ce"
+    log_info "[dry-run] Would add Docker apt repo (${docker_dist}/${docker_codename}) and install docker-ce"
     return 0
   fi
 
@@ -1604,7 +1637,7 @@ install_docker_engine() {
     "/etc/apt/keyrings/docker.asc" \
     "https://download.docker.com/linux/${docker_dist}/gpg" \
     "/etc/apt/sources.list.d/docker.list" \
-    "deb [arch=${DPKG_ARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${docker_dist} ${DISTRO_CODENAME} stable"
+    "deb [arch=${DPKG_ARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${docker_dist} ${docker_codename} stable"
 
   run_apt update
   run_apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
@@ -1890,8 +1923,8 @@ install_network_tailscale() {
     return 0
   fi
 
-  local ts_dist="ubuntu"
-  [[ "$DISTRO_ID" == "debian" ]] && ts_dist="debian"
+  local ts_dist
+  ts_dist="$(apt_upstream_family)"
 
   if [[ "$TAILSCALE_REPO_OK" -eq 1 && -n "$DISTRO_CODENAME" ]]; then
     run_sudo mkdir -p --mode=0755 /usr/share/keyrings
