@@ -323,6 +323,30 @@ run_sudo() {
   fi
 }
 
+run_apt() {
+  local -a extra_opts=()
+  if [[ "${1:-}" == "install" || "${1:-}" == "upgrade" || "${1:-}" == "dist-upgrade" ]]; then
+    extra_opts=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf "  %s[dry-run]%s apt-get %s\n" "$C_DIM" "$C_RESET" "$*"
+    return 0
+  fi
+  if [[ "$EUID" -eq 0 ]]; then
+    DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none apt-get "${extra_opts[@]}" "$@"
+  else
+    sudo DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none apt-get "${extra_opts[@]}" "$@"
+  fi
+}
+
+run_tty() {
+  if [[ "$LOGGING_ACTIVE" -eq 1 ]]; then
+    "$@" >&3 2>&4
+  else
+    "$@"
+  fi
+}
+
 require_non_root_user() {
   if [[ "$EUID" -eq 0 ]]; then
     log_warn "Running directly as root. User-level tools (opencode, fnm, uv) will install under /root."
@@ -497,8 +521,8 @@ resolve_live_versions() {
   if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     log_warn "Neither curl nor wget found yet; installing curl + ca-certificates first so live version checks can run."
     if [[ "$DRY_RUN" -eq 0 ]]; then
-      run_sudo apt-get update -qq
-      run_sudo apt-get install -y -qq curl ca-certificates
+      run_apt update -qq
+      run_apt install -y -qq curl ca-certificates
     fi
   fi
 
@@ -623,7 +647,15 @@ prompt_read() {
   local prompt_text="$1"
   local var_name="$2"
   local reply=""
-  if [[ -t 0 ]]; then
+  if [[ "$LOGGING_ACTIVE" -eq 1 ]]; then
+    if [[ -t 0 ]]; then
+      read -r -p "$prompt_text" reply 2>&4
+    elif [[ -r /dev/tty ]]; then
+      read -r -p "$prompt_text" reply </dev/tty 2>&4
+    else
+      die "Interactive prompt required but no TTY is available. Pass --non-interactive --hostname <name>."
+    fi
+  elif [[ -t 0 ]]; then
     read -r -p "$prompt_text" reply
   elif [[ -r /dev/tty ]]; then
     read -r -p "$prompt_text" reply </dev/tty
@@ -1341,6 +1373,7 @@ start_run_logging() {
   [[ "$DRY_RUN" -eq 0 && "$LOGGING_ACTIVE" -eq 0 ]] || return 0
   mkdir -p "$(dirname "$LOG_FILE")"
   : > "$LOG_FILE"
+  exec 3>&1 4>&2
   LOGGING_ACTIVE=1
   exec > >(tee -a "$LOG_FILE") 2>&1
   printf "=== wsl-bootstrap %s run started at %s ===\n" "$SCRIPT_VERSION" "$(date -Is 2>/dev/null || date)" >> "$LOG_FILE"
@@ -1358,10 +1391,9 @@ find_windows_exe() {
 install_base_packages() {
   log_step "Updating apt & installing core developer packages"
 
-  export DEBIAN_FRONTEND=noninteractive
-  run_sudo apt-get update
+  run_apt update
   if [[ "$SKIP_UPGRADE" -eq 0 ]]; then
-    run_sudo apt-get upgrade -y
+    run_apt upgrade -y
   else
     log_info "Skipping apt-get upgrade (--skip-upgrade)."
   fi
@@ -1377,7 +1409,7 @@ install_base_packages() {
     pkgs+=(zsh)
   fi
 
-  run_sudo apt-get install -y "${pkgs[@]}"
+  run_apt install -y "${pkgs[@]}"
 
   # Ubuntu/Debian installs fd as fdfind; symlink ~/.local/bin/fd if needed
   if [[ "$OPT_BASE_EXTRAS" -eq 1 && "$DRY_RUN" -eq 0 ]] && command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then
@@ -1403,8 +1435,8 @@ install_gh_cli() {
     "/etc/apt/sources.list.d/github-cli.list" \
     "deb [arch=${DPKG_ARCH} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main"
 
-  run_sudo apt-get update
-  run_sudo apt-get install -y gh
+  run_apt update
+  run_apt install -y gh
   log_ok "gh installed: $(gh --version | head -n 1)"
 }
 
@@ -1557,7 +1589,7 @@ install_docker_engine() {
   fi
 
   for pkg in docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc; do
-    run_sudo apt-get remove -y "$pkg" >/dev/null 2>&1 || true
+    run_apt remove -y "$pkg" >/dev/null 2>&1 || true
   done
 
   add_apt_keyring_repo \
@@ -1566,8 +1598,8 @@ install_docker_engine() {
     "/etc/apt/sources.list.d/docker.list" \
     "deb [arch=${DPKG_ARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${docker_dist} ${DISTRO_CODENAME} stable"
 
-  run_sudo apt-get update
-  run_sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  run_apt update
+  run_apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   run_sudo usermod -aG docker "$USER" || true
   log_ok "Docker Engine installed. Note: systemd=true is required in /etc/wsl.conf for the docker daemon."
 }
@@ -1674,7 +1706,7 @@ install_iot_platformio() {
     return 0
   fi
 
-  run_sudo apt-get install -y python3-venv python3-pip
+  run_apt install -y python3-venv python3-pip
   local tmp_pio
   tmp_pio="$(mktemp)"
   curl -fsSL https://raw.githubusercontent.com/platformio/platformio-core-installer/master/get-platformio.py -o "$tmp_pio"
@@ -1730,7 +1762,7 @@ install_iot_serial() {
     iot_pkgs+=(tio)
   fi
 
-  run_sudo apt-get install -y "${iot_pkgs[@]}"
+  run_apt install -y "${iot_pkgs[@]}"
   log_ok "Installed serial/probe tools: ${iot_pkgs[*]}"
 }
 
@@ -1743,7 +1775,7 @@ install_iot_esp_idf() {
     return 0
   fi
 
-  run_sudo apt-get install -y git wget flex bison gperf python3 python3-pip python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
+  run_apt install -y git wget flex bison gperf python3 python3-pip python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
 
   mkdir -p "$HOME/esp"
   local idf_dir="$HOME/esp/esp-idf"
@@ -1770,7 +1802,7 @@ install_iot_mqtt() {
   [[ "$OPT_IOT_MQTT" -eq 1 ]] || return 0
   log_step "Installing & configuring Mosquitto MQTT broker (port $MQTT_PORT, $MQTT_BIND_MODE)"
 
-  run_sudo apt-get install -y mosquitto mosquitto-clients
+  run_apt install -y mosquitto mosquitto-clients
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log_info "[dry-run] Would write /etc/mosquitto/conf.d/99-bootstrap.conf (port $MQTT_PORT, bind $MQTT_BIND_MODE) and enable mosquitto"
@@ -1837,7 +1869,7 @@ install_network_diagnostics() {
     net_pkgs+=(dnsutils)
   fi
 
-  run_sudo apt-get install -y "${net_pkgs[@]}"
+  run_apt install -y "${net_pkgs[@]}"
   log_ok "Installed network diagnostics: ${net_pkgs[*]}"
 }
 
@@ -1863,10 +1895,10 @@ install_network_tailscale() {
     run_sudo install -m 0644 "$tmp_gpg" /usr/share/keyrings/tailscale-archive-keyring.gpg
     run_sudo install -m 0644 "$tmp_list" /etc/apt/sources.list.d/tailscale.list
     rm -f "$tmp_gpg" "$tmp_list"
-    run_sudo apt-get update
-    run_sudo apt-get install -y tailscale
+    run_apt update
+    run_apt install -y tailscale
   else
-    curl -fsSL https://tailscale.com/install.sh | sh
+    curl -fsSL https://tailscale.com/install.sh | DEBIAN_FRONTEND=noninteractive sh
   fi
 
   if [[ "$PID1_COMM" == "systemd" ]] && command -v systemctl >/dev/null 2>&1; then
@@ -1879,7 +1911,7 @@ install_network_ssh_server() {
   [[ "$OPT_NET_SSH_SERVER" -eq 1 ]] || return 0
   log_step "Installing & enabling OpenSSH Server"
 
-  run_sudo apt-get install -y openssh-server
+  run_apt install -y openssh-server
   if [[ "$DRY_RUN" -eq 0 && "$PID1_COMM" == "systemd" ]] && command -v systemctl >/dev/null 2>&1; then
     run_sudo systemctl enable --now ssh >/dev/null 2>&1 || run_sudo systemctl enable --now sshd >/dev/null 2>&1 || true
   fi
@@ -1894,7 +1926,7 @@ install_network_ufw() {
   fi
 
   log_step "Configuring UFW Firewall"
-  run_sudo apt-get install -y ufw
+  run_apt install -y ufw
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log_info "[dry-run] Would configure UFW (deny incoming, allow outgoing, allow OpenSSH if enabled)"
@@ -1984,7 +2016,7 @@ apply_network_ip_config() {
       rm -f "$tmp_yaml"
 
       if [[ "$AUTO_YES" -eq 0 && "$NON_INTERACTIVE" -eq 0 ]]; then
-        run_sudo netplan try || log_warn "netplan try timed out or was cancelled; previous config preserved."
+        run_tty run_sudo netplan try || log_warn "netplan try timed out or was cancelled; previous config preserved."
       else
         run_sudo netplan apply
       fi
@@ -2117,7 +2149,7 @@ setup_github_auth_and_ssh() {
       chmod 700 "$HOME/.ssh"
       local ssh_comment
       ssh_comment="${GIT_EMAIL_ARG:-$(git config --global user.email 2>/dev/null || echo "${USER}@${TARGET_HOSTNAME}")}"
-      ssh-keygen -t ed25519 -C "$ssh_comment" -f "$HOME/.ssh/id_ed25519" || log_warn "SSH key generation skipped or cancelled."
+      run_tty ssh-keygen -t ed25519 -C "$ssh_comment" -f "$HOME/.ssh/id_ed25519" || log_warn "SSH key generation skipped or cancelled."
     fi
   fi
 
@@ -2128,14 +2160,14 @@ setup_github_auth_and_ssh() {
         local wf_ans=""
         prompt_read "Add 'workflow' scope to gh so you can push .github/workflows files? [y/N]: " wf_ans
         if [[ "$wf_ans" =~ ^[Yy]$ ]]; then
-          gh auth refresh -h github.com -s workflow || log_warn "Could not refresh gh scopes; run 'gh auth refresh -h github.com -s workflow' later if needed."
+          run_tty gh auth refresh -h github.com -s workflow || log_warn "Could not refresh gh scopes; run 'gh auth refresh -h github.com -s workflow' later if needed."
         fi
       fi
     else
       local gh_ans=""
       prompt_read "Authenticate GitHub CLI now ('gh auth login --scopes workflow')? [Y/n]: " gh_ans
       if [[ -z "$gh_ans" || "$gh_ans" =~ ^[Yy]$ ]]; then
-        gh auth login --scopes workflow || log_warn "GitHub login was skipped or incomplete; you can run 'gh auth login --scopes workflow' later."
+        run_tty gh auth login --scopes workflow || log_warn "GitHub login was skipped or incomplete; you can run 'gh auth login --scopes workflow' later."
       fi
     fi
   fi
@@ -2209,6 +2241,7 @@ print_final_report() {
     if [[ -n "$wsl_exe_prompt" ]]; then
       prompt_read "Terminate '$WSL_DISTRO' now to apply hostname & systemd? (closes this terminal) [y/N]: " term_ans
       if [[ "$term_ans" =~ ^[Yy]$ ]]; then
+        [[ "$LOGGING_ACTIVE" -eq 1 ]] && exec 1>&3 2>&4
         sleep 0.1
         exec "$wsl_exe_prompt" --terminate "$WSL_DISTRO"
       fi
