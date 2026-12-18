@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/seamus369/wsl-bootstrap/main/bootst
 bash bootstrap.sh
 ```
 
-> **Applying hostname & systemd:** After the script finishes, `/etc/wsl.conf` changes take effect once the WSL instance restarts (the script can optionally trigger `wsl.exe --terminate <distro>` for you at the end, or you can reopen after running `wsl --terminate <distro>`).
+> **Applying hostname & systemd:** After the script finishes, type `exit` to leave WSL cleanly, run `wsl --terminate <distro>` in PowerShell, and reopen the distro so `/etc/wsl.conf` takes effect.
 
 ## Presets & CLI Flags
 

@@ -2197,17 +2197,12 @@ print_final_report() {
   fi
   echo ""
   if [[ "$IS_WSL" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
-    local wsl_exe=""
-    wsl_exe="$(find_windows_exe "wsl.exe" "/mnt/c/Windows/System32/wsl.exe")"
-
     printf "%sIMPORTANT — Restart this WSL distro to activate the permanent hostname & systemd:%s\n" "$C_YELLOW$C_BOLD" "$C_RESET"
     printf "  Next time you open this distro after terminating it, hostname will be '%s'.\n" "$TARGET_HOSTNAME"
-    if [[ -n "$wsl_exe" && -n "$WSL_DISTRO" ]]; then
-      printf "  Run right here in WSL (closes this session immediately):\n"
-      printf "    %s%s --terminate %s%s\n" "$C_CYAN" "$wsl_exe" "$WSL_DISTRO" "$C_RESET"
-    else
-      printf "  Or run from Windows: %swsl --terminate %s%s\n" "$C_CYAN" "${WSL_DISTRO:-<distro-name>}" "$C_RESET"
-    fi
+    printf "  1. Type %sexit%s to close this WSL session cleanly\n" "$C_CYAN" "$C_RESET"
+    printf "  2. In PowerShell, run:\n"
+    printf "       %swsl --terminate %s%s\n" "$C_CYAN" "${WSL_DISTRO:-<distro-name>}" "$C_RESET"
+    printf "  3. Reopen with: %swsl -d %s%s\n" "$C_CYAN" "${WSL_DISTRO:-<distro-name>}" "$C_RESET"
   fi
   echo ""
   if [[ "$IS_WSL" -eq 1 ]]; then
@@ -2247,19 +2242,6 @@ print_final_report() {
     printf "  • Run log saved to: %s\n" "$LOG_FILE"
   fi
   printf "%s============================================================%s\n" "$C_BOLD$C_GREEN" "$C_RESET"
-
-  if [[ "$IS_WSL" -eq 1 && "$DRY_RUN" -eq 0 && "$AUTO_YES" -eq 0 && "$NON_INTERACTIVE" -eq 0 && -n "$WSL_DISTRO" ]]; then
-    local wsl_exe_prompt=""
-    wsl_exe_prompt="$(find_windows_exe "wsl.exe" "/mnt/c/Windows/System32/wsl.exe")"
-    if [[ -n "$wsl_exe_prompt" ]]; then
-      prompt_read "Terminate '$WSL_DISTRO' now to apply hostname & systemd? (closes this terminal) [y/N]: " term_ans
-      if [[ "$term_ans" =~ ^[Yy]$ ]]; then
-        [[ "$LOGGING_ACTIVE" -eq 1 ]] && exec 1>&3 2>&4
-        sleep 0.1
-        exec "$wsl_exe_prompt" --terminate "$WSL_DISTRO"
-      fi
-    fi
-  fi
 }
 
 # ----------------------------- Main Entrypoint ------------------------------
