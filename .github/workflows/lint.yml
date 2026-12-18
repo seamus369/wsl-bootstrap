@@ -1,0 +1,29 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  shell-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check bash syntax
+        run: bash -n bootstrap.sh
+
+      - name: Check LF line endings on shell scripts
+        run: |
+          if grep -q $'\r' bootstrap.sh; then
+            echo "bootstrap.sh contains CRLF line endings!"
+            exit 1
+          fi
+
+      - name: Run ShellCheck
+        uses: ludeeus/action-shellcheck@master
+        with:
+          scandir: "."
+          additional_files: bootstrap.sh
+          check_together: "yes"
