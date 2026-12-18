@@ -1391,6 +1391,14 @@ find_windows_exe() {
 install_base_packages() {
   log_step "Updating apt & installing core developer packages"
 
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    if [[ "$EUID" -eq 0 ]]; then
+      DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
+    else
+      sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
+    fi
+  fi
+
   run_apt update
   if [[ "$SKIP_UPGRADE" -eq 0 ]]; then
     run_apt upgrade -y
@@ -2169,6 +2177,11 @@ setup_github_auth_and_ssh() {
       if [[ -z "$gh_ans" || "$gh_ans" =~ ^[Yy]$ ]]; then
         run_tty gh auth login --scopes workflow || log_warn "GitHub login was skipped or incomplete; you can run 'gh auth login --scopes workflow' later."
       fi
+    fi
+
+    if gh auth status >/dev/null 2>&1; then
+      gh auth setup-git >/dev/null 2>&1 || true
+      log_ok "Git configured to authenticate HTTPS remotes via GitHub CLI (gh)."
     fi
   fi
 }
